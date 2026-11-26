@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 import ijson
 import pandas as pd
@@ -6,7 +7,7 @@ pasta = Path(__file__).resolve().parent
 
 pasta_saida = pasta / "resultados"
 
-tamanho_bloco = 50000   
+tamanho_bloco = 50000
 
 colunas = [
     "tp_sexo_paciente",
@@ -22,9 +23,18 @@ if not pasta.is_dir():
 
 pasta_saida.mkdir(parents=True, exist_ok=True)
 arq_final = pasta_saida / "consolidado_febre_amarela.csv"
+arq_json = pasta_saida / "resumo_processamento.json"
 arq_final.unlink(missing_ok=True)
 
-resumo = []
+arquivos_resumo = []
+
+
+def formatar_tamanho(num_bytes):
+    for unidade in ["B", "KB", "MB", "GB", "TB"]:
+        if num_bytes < 1024 or unidade == "TB":
+            return f"{num_bytes:.2f} {unidade}" if unidade != "B" else f"{num_bytes} B"
+        num_bytes /= 1024
+
 
 def processar_bloco(registros):
     dados = pd.DataFrame(registros)
@@ -39,9 +49,8 @@ def processar_bloco(registros):
 
 
 for arquivo in sorted(pasta.glob("*.json")):
-    print("Processando", arquivo.name)
-    total = 0
-    febre_amarela = 0
+    brutos = 0
+    filtrados = 0
     bloco = []
 
     with open(arquivo, "rb") as f:
@@ -49,21 +58,47 @@ for arquivo in sorted(pasta.glob("*.json")):
             bloco.append(registro)
             if len(bloco) >= tamanho_bloco:
                 t, fa = processar_bloco(bloco)
-                total += t
-                febre_amarela += fa
+                brutos += t
+                filtrados += fa
                 bloco = []
 
     if bloco:
         t, fa = processar_bloco(bloco)
-        total += t
-        febre_amarela += fa
+        brutos += t
+        filtrados += fa
 
-    resumo.append({"arquivo": arquivo.name, "total_doses": total, "doses_febre_amarela": febre_amarela})
-    print(f"  Total: {total:,} | Febre Amarela: {febre_amarela:,}")
+    tamanho_arquivo = arquivo.stat().st_size
 
-resumo = pd.DataFrame(resumo)
+    arquivos_resumo.append({
+        "arquivo": arquivo.name,
+        "dados_brutos": brutos,
+        "dados_filtrados": filtrados,
+        "tamanho_original": formatar_tamanho(tamanho_arquivo),
+        "tamanho_original_bytes": tamanho_arquivo,
+        "descricao": f"{arquivo.stem}: de {brutos} dados brutos para {filtrados} dados filtrados",
+    })
 
-print()
-print(f"Total de doses no programa: {resumo['total_doses'].sum():,}")
-print(f"Total de doses de Febre Amarela: {resumo['doses_febre_amarela'].sum():,}")
-print(f"Arquivo gerado: {arq_final}")
+total_brutos = sum(a["dados_brutos"] for a in arquivos_resumo)
+total_filtrados = sum(a["dados_filtrados"] for a in arquivos_resumo)
+total_original = sum(a["tamanho_original_bytes"] for a in arquivos_resumo)
+tamanho_consolidado = arq_final.stat().st_size if arq_final.exists() else 0
+
+resumo = {
+    "arquivos": arquivos_resumo,
+    "total": {
+        "dados_brutos": total_brutos,
+        "dados_filtrados": total_filtrados,
+        "tamanho_original": formatar_tamanho(total_original),
+        "tamanho_original_bytes": total_original,
+        "tamanho_consolidado": formatar_tamanho(tamanho_consolidado),
+        "tamanho_consolidado_bytes": tamanho_consolidado,
+        "descricao": (
+            f"de {total_brutos} dados brutos para {total_filtrados} dados filtrados; "
+            f"de {formatar_tamanho(total_original)} para {formatar_tamanho(tamanho_consolidado)}"
+        ),
+    },
+    "arquivo_consolidado": arq_final.name,
+}
+
+with open(arq_json, "w", encoding="utf-8") as f:
+    json.dump(resumo, f, ensure_ascii=False, indent=2)
